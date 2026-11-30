@@ -3,29 +3,27 @@ package keepersecurity.ui
 import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
-import com.intellij.openapi.actionSystem.ActionManager
-import com.intellij.openapi.actionSystem.ActionPlaces
-import com.intellij.openapi.actionSystem.ActionUiKind
-import com.intellij.openapi.actionSystem.AnActionEvent
-import com.intellij.openapi.actionSystem.ex.ActionUtil
-import com.intellij.openapi.actionSystem.impl.SimpleDataContext
-import com.intellij.openapi.project.Project
+import keepersecurity.action.KeeperSwitchCliAction
 import keepersecurity.service.KeeperShellService
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Balloon shown when several Keeper CLIs are installed and the plugin picked one
- * automatically. It links to the *Switch Keeper CLI* action.
+ * automatically. Its link opens the *Switch Keeper CLI* picker.
  *
  * [KeeperShellService] only exposes a callback ([KeeperShellService.autoPickListener]),
- * so the service itself stays free of UI code. [install] wires the two together
- * from the project startup activity.
+ * so the service itself stays free of UI code. [install] wires the two together once
+ * per IDE session. The listener captures no Project: the link takes the project from
+ * the click, so a closed project is never kept alive or used.
  */
 object KeeperCliNotifications {
     /** Must match the `<notificationGroup>` id registered in plugin.xml. */
     private const val NOTIFICATION_GROUP_ID = "Keeper Security"
-    private const val SWITCH_CLI_ACTION_ID = "keepersecurity.action.KeeperSwitchCliAction"
 
-    fun install(project: Project) {
+    private val installed = AtomicBoolean(false)
+
+    fun install() {
+        if (!installed.compareAndSet(false, true)) return
         KeeperShellService.autoPickListener = { picked, all ->
             NotificationGroupManager.getInstance()
                 .getNotificationGroup(NOTIFICATION_GROUP_ID)
@@ -35,18 +33,9 @@ object KeeperCliNotifications {
                         "Use <b>Tools | Keeper Vault | Switch Keeper CLI</b> to choose another.",
                     NotificationType.INFORMATION
                 )
-                .addAction(NotificationAction.createSimpleExpiring("Switch Keeper CLI...") {
-                    val action = ActionManager.getInstance().getAction(SWITCH_CLI_ACTION_ID)
-                        ?: return@createSimpleExpiring
-                    val event = AnActionEvent.createEvent(
-                        action,
-                        SimpleDataContext.getProjectContext(project),
-                        action.templatePresentation.clone(),
-                        ActionPlaces.NOTIFICATION,
-                        ActionUiKind.NONE,
-                        null,
-                    )
-                    ActionUtil.invokeAction(action, event, null)
+                .addAction(NotificationAction.createExpiring("Switch Keeper CLI...") { e, _ ->
+                    val project = e.project?.takeUnless { it.isDisposed } ?: return@createExpiring
+                    KeeperSwitchCliAction.showPicker(project)
                 })
                 .notify(null)
         }

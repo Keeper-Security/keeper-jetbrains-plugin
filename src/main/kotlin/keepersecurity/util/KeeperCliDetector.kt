@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
  *     usually doesn't inherit the shell PATH anyway)
  *  3. `keeper` in [Environment.pathDirs]
  *  4. [Environment.knownCommanderPaths] (Python user/framework/Homebrew dirs)
- *  5. [Environment.pythonModuleCommands]: only if no Commander executable was found
+ *  5. [Environment.pythonModuleCommands]: only if nothing at all was found above
  *
  * Each candidate must run `<cli> --version` successfully with output containing
  * "Keeper Commander". The flavor comes from the name and location:
@@ -60,7 +60,9 @@ class KeeperCliDetector(
         for (dir in env.pathDirs) for (name in commanderNames) consider(File(dir, name), found)
         for (path in env.knownCommanderPaths) consider(File(path), found)
 
-        if (found.values.none { it.flavor == KeeperCliFlavor.COMMANDER }) {
+        // Last resort only. Running `python -m` on an SMK-only machine is slow (up to 10s per
+        // command), can open the Xcode tools dialog on macOS, and would add an unexpected install.
+        if (found.isEmpty()) {
             for (cmd in env.pythonModuleCommands) {
                 val output = versionProbe(cmd.split(" ").filter { it.isNotBlank() } + "--version") ?: continue
                 val install = KeeperCliInstall(

@@ -46,15 +46,24 @@ class KeeperCliSelectionTest {
         assertEquals(Resolution.Active(pip, autoPickedFromMany = false), r)
     }
 
-    @Test fun `several installs prefer SMK and flag the auto pick`() {
-        val r = KeeperCliSelection.resolve(listOf(pip, smkProd), saved = null) as Resolution.Active
-        assertEquals(smkProd, r.install)
+    @Test fun `several installs prefer Commander, as before SMK support, and flag the auto pick`() {
+        // Order must not matter: SMK is detected first, Commander still wins.
+        val r = KeeperCliSelection.resolve(listOf(smkProd, smkLocal, pip), saved = null) as Resolution.Active
+        assertEquals(pip, r.install)
         assertTrue(r.autoPickedFromMany)
     }
 
-    @Test fun `several SMK hosts pick the first host alphabetically`() {
-        val r = KeeperCliSelection.resolve(listOf(pip, smkLocal, smkProd), saved = null) as Resolution.Active
+    @Test fun `several SMK hosts with no Commander pick the first host alphabetically`() {
+        val r = KeeperCliSelection.resolve(listOf(smkLocal, smkProd), saved = null) as Resolution.Active
         assertEquals("keeper.corp.com", r.install.smkHost)
+        assertTrue(r.autoPickedFromMany)
+    }
+
+    @Test fun `a python-module Commander does not win over SMK`() {
+        val module = KeeperCliInstall("python3 -m keepercommander", "python3 -m keepercommander",
+            KeeperCliFlavor.COMMANDER, "18.1.8", isModule = true)
+        val r = KeeperCliSelection.resolve(listOf(module, smkProd), saved = null) as Resolution.Active
+        assertEquals(smkProd, r.install)
     }
 
     @Test fun `several Commander installs with no SMK pick the first detected`() {

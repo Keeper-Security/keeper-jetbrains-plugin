@@ -154,7 +154,7 @@ class KeeperCliDetectorTest {
         assertTrue(detect(pathBin).isEmpty())
     }
 
-    @Test fun `python module is tried only when no Commander executable exists`() {
+    @Test fun `python module is tried only when nothing else is found`() {
         val probed = mutableListOf<List<String>>()
         val probe: (List<String>) -> String? = { cmd ->
             probed += cmd
@@ -172,11 +172,13 @@ class KeeperCliDetectorTest {
         assertTrue("module must not be probed when keeper exists", probed.none { it.first() == "python3" })
     }
 
-    @Test fun `SMK alone does not suppress the python module fallback`() {
+    @Test fun `no module command is run when an SMK wrapper is found`() {
         smkWrapper("localhost")
+        val probed = mutableListOf<List<String>>()
         val installs = detect(pathBin, modules = listOf("python3 -m keepercommander"),
-            probe = { "Keeper Commander, version 18.1.8" })
-        assertEquals(setOf(KeeperCliFlavor.SMK, KeeperCliFlavor.COMMANDER), installs.map { it.flavor }.toSet())
+            probe = { cmd -> probed += cmd; "Keeper Commander, version 18.1.8" })
+        assertEquals(listOf(KeeperCliFlavor.SMK), installs.map { it.flavor })
+        assertTrue("module must not be probed when SMK exists", probed.none { it.first() == "python3" })
     }
 
     @Test fun `parseVersion extracts the version number`() {

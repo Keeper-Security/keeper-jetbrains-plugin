@@ -26,7 +26,6 @@ object KeeperShellService {
     
     // State management
     private val shellReady = AtomicBoolean(false)
-    private val starting = AtomicBoolean(false)
     /**
      * Flips to true when [waitForShellInitialization] sees Commander's
      * interactive password prompt — i.e. the persistent-login token is
@@ -63,6 +62,12 @@ object KeeperShellService {
      */
     @Volatile private var activeCli: KeeperCliInstall? = null
 
+    /**
+     * Installs from the last full detection. Lets a restart reuse the saved CLI
+     * without running `--version` on every candidate again. Cleared by [switchCli].
+     */
+    @Volatile private var cachedInstalls: List<KeeperCliInstall>? = null
+
     /** The auto-pick notice is shown at most once per IDE session. */
     private val autoPickNoticeShown = AtomicBoolean(false)
 
@@ -87,15 +92,15 @@ object KeeperShellService {
      * Log comprehensive diagnostic information
      */
     private fun logDiagnosticInfo() {
-        logger.error("=== DIAGNOSTIC INFORMATION ===")
-        logger.error("OS: ${System.getProperty("os.name")}")
-        logger.error("User: ${System.getProperty("user.name")}")
-        logger.error("Home: ${System.getProperty("user.home")}")
-        logger.error("Working Dir: ${System.getProperty("user.dir")}")
-        logger.error("Java Version: ${System.getProperty("java.version")}")
-        logger.error("PATH: ${System.getenv("PATH")}")
+        logger.warn("=== DIAGNOSTIC INFORMATION ===")
+        logger.warn("OS: ${System.getProperty("os.name")}")
+        logger.warn("User: ${System.getProperty("user.name")}")
+        logger.warn("Home: ${System.getProperty("user.home")}")
+        logger.warn("Working Dir: ${System.getProperty("user.dir")}")
+        logger.warn("Java Version: ${System.getProperty("java.version")}")
+        logger.warn("PATH: ${System.getenv("PATH")}")
         val smkRoot = File(System.getProperty("user.home"), KeeperCliFlavor.SMK_ROOT_DIR_NAME)
-        logger.error("SMK root ${smkRoot.path} exists: ${smkRoot.isDirectory}" +
+        logger.warn("SMK root ${smkRoot.path} exists: ${smkRoot.isDirectory}" +
             (smkRoot.list()?.let { " (hosts: ${it.joinToString()})" } ?: ""))
     }
 
@@ -106,16 +111,31 @@ object KeeperShellService {
     fun getActiveCli(): KeeperCliInstall? = activeCli
 
     /**
-     * Detects installs and applies [KeeperCliSelection] rules.
-     * Throws [RuntimeException] with a user-facing message if nothing usable is found.
+     * Picks the CLI for the next shell, applying [KeeperCliSelection] rules.
+     *
+     * If a saved choice is already in [cachedInstalls] and still executable, it's
+     * used without detection. Otherwise every install is detected again.
+     * Throws [KeeperCliUnavailableException] with a user-facing message if the
+     * saved choice is gone or nothing is installed.
      */
     private fun resolveActiveCli(): KeeperCliInstall {
-        val installs = detectInstalls()
-        return when (val resolution = KeeperCliSelection.resolve(installs, KeeperCliSelection.loadSaved())) {
+        val saved = KeeperCliSelection.loadSaved()
+        if (saved != null) {
+            cachedInstalls?.firstOrNull { it.id == saved.id }
+                ?.takeIf { it.isModule || File(it.path).canExecute() }
+                ?.let { return it }
+        }
+        val installs = detectInstalls().also { cachedInstalls = it }
+        return when (val resolution = KeeperCliSelection.resolve(installs, saved)) {
             is KeeperCliSelection.Resolution.Active -> {
-                if (resolution.autoPickedFromMany && autoPickNoticeShown.compareAndSet(false, true)) {
-                    runCatching { autoPickListener?.invoke(resolution.install, installs) }
-                        .onFailure { logger.warn("Auto-pick notice failed", it) }
+                if (resolution.autoPickedFromMany) {
+                    // Remember the first auto-pick, so installing another CLI later
+                    // can't silently move the user to a different vault.
+                    KeeperCliSelection.save(resolution.install)
+                    if (autoPickNoticeShown.compareAndSet(false, true)) {
+                        runCatching { autoPickListener?.invoke(resolution.install, installs) }
+                            .onFailure { logger.warn("Auto-pick notice failed", it) }
+                    }
                 }
                 resolution.install
             }
@@ -123,14 +143,14 @@ object KeeperShellService {
                 val savedName = resolution.saved.label ?: resolution.saved.id
                 val others = if (resolution.available.isEmpty()) "No other Keeper CLI was found."
                     else "Found instead:\n" + resolution.available.joinToString("\n") { "  - ${it.displayLabel()}: ${it.path}" }
-                throw RuntimeException(
+                throw KeeperCliUnavailableException(
                     "The selected Keeper CLI is no longer available:\n  $savedName\n  (${resolution.saved.id})\n\n" +
                         "$others\n\nUse Tools > Keeper Vault > Switch Keeper CLI to choose another one."
                 )
             }
             KeeperCliSelection.Resolution.NoneFound -> {
                 logDiagnosticInfo()
-                throw RuntimeException(getKeeperCLIMissingMessage())
+                throw KeeperCliUnavailableException(getKeeperCLIMissingMessage())
             }
         }
     }
@@ -145,6 +165,7 @@ object KeeperShellService {
         commandLock.withLock {
             if (process != null) stopShell() else cleanup()
             activeCli = null
+            cachedInstalls = null
             authRequired.set(false)
         }
         logger.info("Switched Keeper CLI to ${install.displayLabel()} at ${install.path}")
@@ -264,89 +285,90 @@ object KeeperShellService {
             return true
         }
         
-        if (!starting.compareAndSet(false, true)) {
-            return waitForStartupComplete()
-        }
-        
-        try {
-            // Check if Keeper CLI is available first
-            val cli = try {
-                resolveActiveCli()
-            } catch (e: RuntimeException) {
-                logger.warn(e.message ?: "No usable Keeper CLI")
-                throw e
+        // The whole start runs under commandLock, so switchCli() can't stop a shell
+        // halfway through starting (which used to leave the old CLI running), and two
+        // callers can't start two shells. The lock is reentrant, so
+        // executeCommand -> ensureShellRunning -> startShell still works.
+        commandLock.withLock {
+            if (shellReady.get()) {
+                logger.debug("Shell started by another caller while we waited")
+                return true
             }
+
+            // Resolved outside the try below, so a missing or removed CLI reaches the
+            // user with its own message, not wrapped as "Failed to start Keeper shell".
+            val cli = resolveActiveCli()
             activeCli = cli
             logger.info("Using ${cli.displayLabel()} at ${cli.path}")
 
-            // Better logging for first-time vs restart
-            if (firstStart.get()) {
-                logger.info("Starting Keeper shell on first use (user action triggered)")
-                firstStart.set(false)
-            } else {
-                logger.info("Restarting Keeper shell")
-            }
-            
-            // e.g. "/usr/local/bin/keeper shell", "~/.keeper-smk/<host>/bin/keeper-smk shell",
-            // or "python3 -m keepercommander shell"
-            val processBuilder = ProcessBuilder(cli.commandLine("shell"))
+            try {
+                // Better logging for first-time vs restart
+                if (firstStart.get()) {
+                    logger.info("Starting Keeper shell on first use (user action triggered)")
+                    firstStart.set(false)
+                } else {
+                    logger.info("Restarting Keeper shell")
+                }
 
-            logger.info("Starting process: ${processBuilder.command().joinToString(" ")}")
+                // e.g. "/usr/local/bin/keeper shell", "~/.keeper-smk/<host>/bin/keeper-smk shell",
+                // or "python3 -m keepercommander shell"
+                val processBuilder = ProcessBuilder(cli.commandLine("shell"))
 
-            // Disable colorized output to avoid ANSI artifacts in parsed JSON
-            processBuilder.environment().apply {
-                put("NO_COLOR", "1")
-                put("CLICOLOR", "0")
-            }
+                logger.info("Starting process: ${processBuilder.command().joinToString(" ")}")
 
-            process = processBuilder
-                .redirectErrorStream(true)
-                .start()
+                // Disable colorized output to avoid ANSI artifacts in parsed JSON
+                processBuilder.environment().apply {
+                    put("NO_COLOR", "1")
+                    put("CLICOLOR", "0")
+                }
 
-            writer = OutputStreamWriter(process!!.outputStream)
-            reader = BufferedReader(InputStreamReader(process!!.inputStream))
-            
-            // Verify process started successfully
-            Thread.sleep(1000)
-            if (process?.isAlive != true) {
-                logger.error("Keeper process died immediately after start")
+                process = processBuilder
+                    .redirectErrorStream(true)
+                    .start()
+
+                writer = OutputStreamWriter(process!!.outputStream)
+                reader = BufferedReader(InputStreamReader(process!!.inputStream))
+
+                // Verify process started successfully
+                Thread.sleep(1000)
+                if (process?.isAlive != true) {
+                    logger.warn("Keeper process died immediately after start")
+                    cleanup()
+                    throw RuntimeException("Keeper process failed to start")
+                }
+
+                // Start the output reader thread
+                startReaderThread()
+
+                // Wait for shell to be ready using OS-specific strategies
+                val success = waitForShellInitialization()
+
+                if (success) {
+                    shellReady.set(true)
+                    logger.info("Keeper shell ready! Can now execute commands.")
+                } else {
+                    cleanup()
+                    logger.warn("Failed to initialize Keeper shell")
+                }
+
+                return success
+
+            } catch (e: IOException) {
+                val errorMessage = when {
+                    e.message?.contains("CreateProcess error=2") == true -> getKeeperCLIMissingMessage()
+                    e.message?.contains("No such file or directory") == true -> getKeeperCLIMissingMessage()
+                    else -> "Failed to start Keeper shell: ${e.message}"
+                }
+
+                logger.warn(errorMessage, e)
                 cleanup()
-                throw RuntimeException("Keeper process failed to start")
-            }
-            
-            // Start the output reader thread
-            startReaderThread()
+                throw RuntimeException(errorMessage, e)
 
-            // Wait for shell to be ready using OS-specific strategies
-            val success = waitForShellInitialization()
-
-            if (success) {
-                shellReady.set(true)
-                logger.info("Keeper shell ready! Can now execute commands.")
-            } else {
+            } catch (e: Exception) {
+                logger.warn("Failed to start Keeper shell", e)
                 cleanup()
-                logger.error("Failed to initialize Keeper shell")
+                throw RuntimeException("Failed to start Keeper shell: ${e.message}", e)
             }
-            
-            return success
-            
-        } catch (e: IOException) {
-            val errorMessage = when {
-                e.message?.contains("CreateProcess error=2") == true -> getKeeperCLIMissingMessage()
-                e.message?.contains("No such file or directory") == true -> getKeeperCLIMissingMessage()
-                else -> "Failed to start Keeper shell: ${e.message}"
-            }
-            
-            logger.error(errorMessage, e)
-            cleanup()
-            throw RuntimeException(errorMessage, e)
-            
-        } catch (e: Exception) {
-            logger.error("Failed to start Keeper shell", e)
-            cleanup()
-            throw RuntimeException("Failed to start Keeper shell: ${e.message}", e)
-        } finally {
-            starting.set(false)
         }
     }
     
@@ -647,9 +669,7 @@ object KeeperShellService {
         }
         
         commandLock.withLock {
-            if (!ensureShellRunning()) {
-                throw IllegalStateException("Could not start Keeper shell. Please ensure Keeper CLI is installed and you're authenticated.")
-            }
+            ensureShellRunning()
             
             val execution = CommandExecution(CompletableFuture(), command)
             currentCommand.set(execution)
@@ -709,30 +729,30 @@ object KeeperShellService {
     
     // Private helper methods
     
-    private fun ensureShellRunning(): Boolean {
-        return if (isReady()) {
+    /**
+     * Starts the shell if needed. Throws with a message the user can act on,
+     * rather than returning false: [KeeperCliUnavailableException] passes through
+     * unchanged, anything else becomes an [IllegalStateException].
+     */
+    private fun ensureShellRunning() {
+        if (isReady()) {
             logger.debug("Shell already ready")
-            true
-        } else {
-            logger.info("Shell not ready, starting on-demand due to user action...")
-            try {
-                startShell()
-            } catch (e: Exception) {
-                logger.error("Failed to start shell", e)
-                false
-            }
+            return
         }
-    }
-    
-    private fun waitForStartupComplete(): Boolean {
-        val maxAttempts = if (isWindows) 1200 else 900
-        var attempts = 0
-        while (starting.get() && attempts < maxAttempts) {
-            Thread.sleep(100)
-            attempts++
+        logger.info("Shell not ready, starting on-demand due to user action...")
+        val started = try {
+            startShell()
+        } catch (e: KeeperCliUnavailableException) {
+            throw e
+        } catch (e: RuntimeException) {
+            logger.warn("Failed to start shell", e)
+            throw IllegalStateException(e.message ?: SHELL_START_FAILED, e)
         }
-        return shellReady.get()
+        if (!started) throw IllegalStateException(SHELL_START_FAILED)
     }
+
+    private const val SHELL_START_FAILED =
+        "Could not start Keeper shell. Please ensure Keeper CLI is installed and you're authenticated."
     
     private fun cleanup() {
         try {
@@ -749,7 +769,6 @@ object KeeperShellService {
         reader = null
         readerThread = null
         shellReady.set(false)
-        starting.set(false)
         
         bufferLock.withLock {
             outputBuffer.setLength(0)

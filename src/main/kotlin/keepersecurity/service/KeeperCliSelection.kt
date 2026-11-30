@@ -13,13 +13,22 @@ import keepersecurity.model.KeeperCliInstall
  *     fallback to another CLI, because Commander and each SMK host talk to
  *     different servers and vaults.
  *  3. With no saved choice, a single install is used as-is.
- *  4. With no saved choice and several installs, SMK is preferred (first host
- *     alphabetically). The result is flagged so the caller can tell the user
- *     how to switch.
+ *  4. With no saved choice and several installs, a regular (non-module) Keeper
+ *     Commander is preferred, which matches the behavior before SMK support. Then
+ *     SMK (first host alphabetically), then the first install. The result is
+ *     flagged so the caller can tell the user how to switch.
  *
- * Only an explicit pick from "Switch Keeper CLI" is persisted. Auto-picks are
- * recomputed on every shell start.
+ * The caller persists that first auto-pick, so from then on the vault only
+ * changes through an explicit "Switch Keeper CLI".
  */
+/**
+ * No usable Keeper CLI: the saved choice is gone, or nothing is installed. The
+ * message is written for the user and is shown as is. Retrying can't fix it, so
+ * [keepersecurity.util.KeeperCommandUtils.executeCommandWithRetry] rethrows it
+ * without retrying.
+ */
+class KeeperCliUnavailableException(message: String) : IllegalStateException(message)
+
 object KeeperCliSelection {
     private const val PREF_SELECTED_ID = "keeper.cli.selected.id"
     private const val PREF_SELECTED_LABEL = "keeper.cli.selected.label"
@@ -42,9 +51,8 @@ object KeeperCliSelection {
             0 -> Resolution.NoneFound
             1 -> Resolution.Active(installs.single(), autoPickedFromMany = false)
             else -> {
-                val preferred = installs
-                    .filter { it.flavor == KeeperCliFlavor.SMK }
-                    .minByOrNull { it.smkHost ?: it.path }
+                val preferred = installs.firstOrNull { it.flavor == KeeperCliFlavor.COMMANDER && !it.isModule }
+                    ?: installs.filter { it.flavor == KeeperCliFlavor.SMK }.minByOrNull { it.smkHost ?: it.path }
                     ?: installs.first()
                 Resolution.Active(preferred, autoPickedFromMany = true)
             }

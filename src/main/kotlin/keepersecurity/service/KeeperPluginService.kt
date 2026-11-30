@@ -41,6 +41,6 @@ class KeeperStartupActivity : ProjectActivity {
         com.intellij.openapi.components.service<KeeperPluginService>()
 
         // Tell the user (once per session) when a CLI was auto-picked from several.
-        KeeperCliNotifications.install(project)
+        KeeperCliNotifications.install()
     }
 }
