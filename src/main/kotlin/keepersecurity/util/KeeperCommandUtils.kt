@@ -1,6 +1,7 @@
 package keepersecurity.util
 
 import com.intellij.openapi.diagnostic.Logger
+import keepersecurity.service.KeeperCliUnavailableException
 import keepersecurity.service.KeeperShellService
 
 /**
@@ -128,6 +129,10 @@ object KeeperCommandUtils {
             } catch (fatal: FatalCommandException) {
                 // Hard Commander failures bypass the retry loop entirely.
                 throw fatal
+            } catch (unavailable: KeeperCliUnavailableException) {
+                // No usable CLI (removed, or never installed). Retrying would only
+                // re-run detection; pass the user-facing message straight through.
+                throw unavailable
             } catch (ex: Exception) {
                 lastException = ex
                 logger?.warn("Attempt $attempt failed: ${ex.message}")
