@@ -1,6 +1,6 @@
 # Keeper Security JetBrains Plugin Changelog
 
-## [2.0.4] - 2026-12-02
+## [Unreleased]
 
 ### Added
 - **Nested Shared Folder support** across *Get Keeper Folder*, *Get Keeper Secret*, *Add Keeper Record*, *Update Keeper Record*, and *Generate Keeper Secret*. The plugin routes to Classic (`record-*`) or Nested Shared (`nsf-*`) commands based on vault metadata.
