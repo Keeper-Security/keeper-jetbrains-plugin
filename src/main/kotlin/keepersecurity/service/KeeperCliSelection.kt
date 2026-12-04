@@ -5,6 +5,14 @@ import keepersecurity.model.KeeperCliFlavor
 import keepersecurity.model.KeeperCliInstall
 
 /**
+ * No usable Keeper CLI: the saved choice is gone, or nothing is installed. The
+ * message is written for the user and is shown as is. Retrying can't fix it, so
+ * [keepersecurity.util.KeeperCommandUtils.executeCommandWithRetry] rethrows it
+ * without retrying.
+ */
+class KeeperCliUnavailableException(message: String) : IllegalStateException(message)
+
+/**
  * Decides which detected CLI the plugin uses, and remembers the user's explicit choice.
  *
  * Rules ([resolve]):
@@ -18,17 +26,10 @@ import keepersecurity.model.KeeperCliInstall
  *     SMK (first host alphabetically), then the first install. The result is
  *     flagged so the caller can tell the user how to switch.
  *
- * The caller persists that first auto-pick, so from then on the vault only
- * changes through an explicit "Switch Keeper CLI".
+ * The caller persists the first resolution (from rule 3 or 4), so from then on
+ * the vault only changes through an explicit "Switch Keeper CLI", even if
+ * another CLI is installed later.
  */
-/**
- * No usable Keeper CLI: the saved choice is gone, or nothing is installed. The
- * message is written for the user and is shown as is. Retrying can't fix it, so
- * [keepersecurity.util.KeeperCommandUtils.executeCommandWithRetry] rethrows it
- * without retrying.
- */
-class KeeperCliUnavailableException(message: String) : IllegalStateException(message)
-
 object KeeperCliSelection {
     private const val PREF_SELECTED_ID = "keeper.cli.selected.id"
     private const val PREF_SELECTED_LABEL = "keeper.cli.selected.label"

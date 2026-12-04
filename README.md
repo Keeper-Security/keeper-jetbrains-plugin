@@ -110,8 +110,9 @@ The plugin works with either CLI, and with both on the same machine:
 | Where the plugin looks | PATH, `/usr/local/bin`, `/opt/homebrew/bin`, `~/.local/bin`, Python `bin` dirs, `python -m keepercommander` | `~/.keeper-smk/<host>/bin/keeper-smk` for every `<host>` (any domain or `localhost`), plus PATH |
 | Login state | `~/.keeper` | `~/.keeper-smk/<host>/.keeper` (separate per server) |
 
-- **One CLI found**: it's used automatically.
-- **Several found**: the plugin uses Keeper Commander (as before SMK support), or Keeper SMK (first host alphabetically) if there's no Commander, and shows a notification once. That first choice is remembered, so installing another CLI later never moves you to a different vault. Pick a different one with `Tools → Keeper Vault → Switch Keeper CLI`.
+- **One CLI found**: it's used automatically, and that choice is remembered.
+- **Several found**: the plugin uses Keeper Commander (as before SMK support), or Keeper SMK (first host alphabetically) if there's no Commander, and shows a notification once. Pick a different one with `Tools → Keeper Vault → Switch Keeper CLI`.
+- **Installing another CLI later** never changes the CLI in use. The first choice is remembered, so only `Switch Keeper CLI` moves you to a different vault.
 - **Chosen CLI removed**: actions fail with a message that lists what was found instead. The plugin never silently switches to another CLI, because each one talks to a different server and vault.
 - **Switching** restarts the Keeper shell and clears saved folders, because they belong to the previous vault. Each CLI needs its own login, for example `~/.keeper-smk/<host>/bin/keeper-smk login` followed by `this-device persistent-login on`.
 - The flavor is decided by name and location (SMK's `--version` banner is identical to Commander's). A `keeper` symlink that points into `~/.keeper-smk/<host>/` counts as that SMK server, and it always runs through the host's `keeper-smk` wrapper.

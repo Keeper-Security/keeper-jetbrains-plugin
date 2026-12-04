@@ -128,14 +128,13 @@ object KeeperShellService {
         val installs = detectInstalls().also { cachedInstalls = it }
         return when (val resolution = KeeperCliSelection.resolve(installs, saved)) {
             is KeeperCliSelection.Resolution.Active -> {
-                if (resolution.autoPickedFromMany) {
-                    // Remember the first auto-pick, so installing another CLI later
-                    // can't silently move the user to a different vault.
-                    KeeperCliSelection.save(resolution.install)
-                    if (autoPickNoticeShown.compareAndSet(false, true)) {
-                        runCatching { autoPickListener?.invoke(resolution.install, installs) }
-                            .onFailure { logger.warn("Auto-pick notice failed", it) }
-                    }
+                // Remember the first resolution, even with a single install, so
+                // installing another CLI later can't silently move the user to a
+                // different vault. After this, only Switch Keeper CLI changes it.
+                if (saved == null) KeeperCliSelection.save(resolution.install)
+                if (resolution.autoPickedFromMany && autoPickNoticeShown.compareAndSet(false, true)) {
+                    runCatching { autoPickListener?.invoke(resolution.install, installs) }
+                        .onFailure { logger.warn("Auto-pick notice failed", it) }
                 }
                 resolution.install
             }
