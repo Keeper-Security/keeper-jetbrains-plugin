@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.0.4] - 2026-12-04
+
 ### Added
 - **Nested Shared Folder support** across *Get Keeper Folder*, *Get Keeper Secret*, *Add Keeper Record*, *Update Keeper Record*, and *Generate Keeper Secret*. The plugin routes to Classic (`record-*`) or Nested Shared (`nsf-*`) commands based on vault metadata.
 - **Searchable folder and record picker** with **Classic** / **Nested** badges on each row.
