@@ -1,6 +1,8 @@
-# GitHub Actions Workflow created for handling the release process based on the draft release prepared with the Build workflow.
-# Running the publishPlugin task requires all the following secrets to be provided: PUBLISH_TOKEN, PRIVATE_KEY, PRIVATE_KEY_PASSWORD, CERTIFICATE_CHAIN.
-# See https://plugins.jetbrains.com/docs/intellij/plugin-signing.html for more information.
+# Runs when a GitHub release is published, from the draft the Build workflow prepares.
+# This workflow does not upload to the JetBrains Marketplace. Publishing stays in
+# publish.jetbrains.yml (manual dispatch), which holds the KSM secrets in the prod
+# environment. A second upload from here would send the same version twice, and this
+# job has no access to those secrets.
 
 name: Release
 on:
@@ -9,11 +11,12 @@ on:
 
 jobs:
 
-  # Prepare and publish the plugin to JetBrains Marketplace repository
+  # Attach the signed plugin to the release and update the changelog
   release:
-    name: Publish Plugin
+    name: Release Assets
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
       pull-requests: write
     steps:
@@ -66,32 +69,23 @@ jobs:
         run: |
           ./gradlew patchChangelog --release-note="$CHANGELOG"
 
-      # Retrieve secrets from Keeper Secrets Manager
-      - name: Retrieve Secrets from Keeper Secrets Manager
-        id: ksmsecrets
-        uses: Keeper-Security/ksm-action@master
-        with:
-          keeper-secret-config: ${{ secrets.KSM_JETBRAINS_CONFIG }}
-          secrets: |
-            ${{ secrets.KSM_JETBRAINS_PUBLISH_TOKEN_RECORD_UID }}/field/password > MARKETPLACE_TOKEN
-            ${{ secrets.KSM_JETBRAINS_CERT_RECORD_UID }}/file/certificate_chain.crt > file:certificate_chain.crt
-            ${{ secrets.KSM_JETBRAINS_CERT_RECORD_UID }}/file/private.pem > file:private.pem
-            ${{ secrets.KSM_JETBRAINS_CERT_RECORD_UID }}/field/password > PRIVATE_KEY_PASSWORD
-
-      # Publish the plugin to JetBrains Marketplace
-      - name: Publish Plugin
+      # The signed zip comes from the manual publish run on the same commit, because
+      # signing needs the KSM certificate. Artifacts expire after 10 days. Without a
+      # matching run, the step warns and the release keeps no asset.
+      - name: Attach Signed Plugin
         env:
-          PUBLISH_TOKEN: ${{ steps.ksmsecrets.outputs.MARKETPLACE_TOKEN }}
-          CERTIFICATE_CHAIN: ${{ github.workspace }}/certificate_chain.crt
-          PRIVATE_KEY: ${{ github.workspace }}/private.pem
-          PRIVATE_KEY_PASSWORD: ${{ steps.ksmsecrets.outputs.PRIVATE_KEY_PASSWORD }}
-        run: ./gradlew publishPlugin
-
-      # Upload an artifact as a release asset
-      - name: Upload Release Asset
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload ${{ github.event.release.tag_name }} ./build/distributions/*
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          SHA="$(git rev-parse HEAD)"
+          RUN_ID="$(gh run list --workflow publish.jetbrains.yml --commit "$SHA" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          if [ -z "$RUN_ID" ]; then
+            echo "::warning::No successful publish run found for $SHA. No asset attached."
+            exit 0
+          fi
+          gh run download "$RUN_ID" --pattern 'jetbrains-plugin-signed-*' --dir signed
+          find signed -name '*-signed.zip' -print0 | xargs -0 -r gh release upload "$TAG" --clobber
 
       # Create a pull request
       - name: Create Pull Request
